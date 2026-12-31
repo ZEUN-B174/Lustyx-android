@@ -1,0 +1,10 @@
+{
+  "languages": [
+    {
+      "grammar": "textmate/lustyx/syntaxes/lustyx.tmLanguage.json",
+      "name": "lustyx",
+      "scopeName": "source.lustyx",
+      "languageConfiguration": "textmate/lustyx/language-configuration.json"
+    }
+  ]
+}

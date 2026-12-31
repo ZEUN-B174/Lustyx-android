@@ -1,0 +1,19 @@
+# Add project specific R8 rules here.
+# AGP will combine all keep rule files in src/main/keepRules to pass to R8
+#
+# For more details, see
+#   https://d.android.com/r/tools/r8/keep-rules
+
+# Keep Kotlin <-> Chaquopy Python callback bridge interfaces and implementations
+-keep interface io.github.zeunb174.lustyx.runtime.EventCallback {
+    public *;
+}
+-keep interface io.github.zeunb174.lustyx.runtime.SwallowCallback {
+    public *;
+}
+-keep class * implements io.github.zeunb174.lustyx.runtime.EventCallback {
+    public void onEvent(java.lang.String, java.lang.String);
+}
+-keep class * implements io.github.zeunb174.lustyx.runtime.SwallowCallback {
+    public java.lang.String onSwallow(java.lang.String);
+}
