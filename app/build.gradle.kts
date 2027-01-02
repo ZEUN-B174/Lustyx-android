@@ -14,8 +14,8 @@ android {
         applicationId = "io.github.zeunb174.lustyx"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.2"
+        versionCode = 2
+        versionName = "0.1.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

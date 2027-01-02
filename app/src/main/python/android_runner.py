@@ -1,4 +1,4 @@
-"""Android Chaquopy runtime adapter for Lustyx v0.1.2."""
+"""Android Chaquopy runtime adapter for Lustyx v0.1.3."""
 
 from __future__ import annotations
 

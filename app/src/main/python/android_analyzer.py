@@ -89,11 +89,11 @@ _BUILTIN_TYPE_SET: frozenset[str] = frozenset(BUILTIN_TYPE_NAMES)
 _ALL_ERROR_SET: frozenset[str] = frozenset(ALL_ERROR_NAMES)
 _KNOWN_GLOBALS: frozenset[str] = _ALL_BUILTIN_SET | _BUILTIN_TYPE_SET | _ALL_ERROR_SET
 
-_CAST_TYPE_NAMES: frozenset[str] = frozenset({"Number", "String", "Bool", "List", "Dict"})
+_CAST_TYPE_NAMES: frozenset[str] = frozenset({"Number", "String", "Bool", "List", "Harem"})
 _NON_CALLABLE_BUILTIN_TYPES: frozenset[str] = frozenset(
     {
         "Dry",
-        "Harem",
+        "Dict",
         "Pose",
         "Role",
         "Contract",
