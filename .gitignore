@@ -22,3 +22,7 @@ local.properties
 # Python bytecode cache
 __pycache__/
 *.py[cod]
+
+# Release artifacts
+*.apk
+*.aab
