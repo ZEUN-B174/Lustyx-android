@@ -11,6 +11,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.res.ResourcesCompat
 import io.github.zeunb174.lustyx.R
 import io.github.rosemoe.sora.event.ContentChangeEvent
+import io.github.rosemoe.sora.lang.diagnostic.DiagnosticDetail
+import io.github.rosemoe.sora.lang.diagnostic.DiagnosticProvider
+import io.github.rosemoe.sora.lang.diagnostic.DiagnosticRegion
+import io.github.rosemoe.sora.lang.diagnostic.Quickfix
 import io.github.rosemoe.sora.langs.textmate.TextMateColorScheme
 import io.github.rosemoe.sora.langs.textmate.TextMateLanguage
 import io.github.rosemoe.sora.langs.textmate.registry.FileProviderRegistry
@@ -21,6 +25,9 @@ import io.github.rosemoe.sora.langs.textmate.registry.provider.AssetsFileResolve
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.component.EditorAutoCompletion
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
+import io.github.zeunb174.lustyx.runtime.DiagnosticItem
+import io.github.zeunb174.lustyx.runtime.DiagnosticQuickFix
+import io.github.zeunb174.lustyx.runtime.DiagnosticSeverity
 import org.eclipse.tm4e.core.registry.IThemeSource
 
 object LustyxTextMateRegistry {
@@ -124,6 +131,9 @@ class LustyxEditorController {
     internal var editor: CodeEditor? = null
     internal var suppressNextChange: Boolean = false
 
+    @Volatile
+    internal var diagnosticRegions: List<DiagnosticRegion> = emptyList()
+
     fun getText(): String = editor?.text?.toString().orEmpty()
 
     fun setText(text: String) {
@@ -159,13 +169,97 @@ class LustyxEditorController {
         }
     }
 
-    fun jumpToLine(line1Based: Int) {
+    fun setDiagnostics(
+        items: List<DiagnosticItem>,
+        onQuickFixApplied: (() -> Unit)? = null,
+    ) {
+        val ed = editor ?: run {
+            diagnosticRegions = emptyList()
+            return
+        }
+        val content = ed.text
+        val len = content.length
+        val docVersion = content.documentVersion
+        val regions = items.mapIndexed { idx, item ->
+            val rawStart = item.startOffset.coerceIn(0, len)
+            val rawEnd = item.endOffset.coerceIn(rawStart, len)
+            val startIdx: Int
+            val endIdx: Int
+            if (len == 0) {
+                startIdx = 0
+                endIdx = 0
+            } else if (rawEnd > rawStart) {
+                startIdx = rawStart
+                endIdx = rawEnd
+            } else if (rawStart < len) {
+                startIdx = rawStart
+                endIdx = rawStart + 1
+            } else {
+                startIdx = (len - 1).coerceAtLeast(0)
+                endIdx = len
+            }
+            val severity = if (item.severity == DiagnosticSeverity.WARNING) {
+                DiagnosticRegion.SEVERITY_WARNING
+            } else {
+                DiagnosticRegion.SEVERITY_ERROR
+            }
+            val quickfixes = item.quickFix?.let { qf ->
+                listOf(
+                    Quickfix(qf.title, docVersion) {
+                        val currentEd = editor ?: return@Quickfix
+                        if (currentEd.text.documentVersion != docVersion) return@Quickfix
+                        if (applyQuickFix(qf)) {
+                            onQuickFixApplied?.invoke()
+                        }
+                    },
+                )
+            }
+            val detailHeader = "${item.errorType} [line ${item.line}]"
+            val detail = DiagnosticDetail(
+                briefMessage = item.message,
+                detailedMessage = detailHeader,
+                quickfixes = quickfixes,
+            )
+            DiagnosticRegion(startIdx, endIdx, severity, idx.toLong(), detail)
+        }
+        diagnosticRegions = regions
+        ed.invalidateDiagnostics()
+    }
+
+    fun clearDiagnostics() {
+        diagnosticRegions = emptyList()
+        editor?.invalidateDiagnostics()
+    }
+
+    fun applyQuickFix(qf: DiagnosticQuickFix): Boolean {
+        val ed = editor ?: return false
+        val content = ed.text
+        val len = content.length
+        val safeStart = qf.replaceStart.coerceIn(0, len)
+        val safeEnd = qf.replaceEnd.coerceIn(safeStart, len)
+        content.replace(safeStart, safeEnd, qf.replaceText)
+        val newOffset = (safeStart + qf.replaceText.length).coerceIn(0, content.length)
+        val targetPos = content.indexer.getCharPosition(newOffset)
+        ed.setSelection(targetPos.line, targetPos.column)
+        ed.ensurePositionVisible(targetPos.line, targetPos.column)
+        return true
+    }
+
+    fun jumpToLine(
+        line1Based: Int,
+        column0Based: Int = 0,
+        requestFocus: Boolean = true,
+    ) {
         val ed = editor ?: return
         val maxIdx = (ed.lineCount - 1).coerceAtLeast(0)
         val targetLine = (line1Based - 1).coerceIn(0, maxIdx)
-        ed.setSelection(targetLine, 0)
-        ed.ensurePositionVisible(targetLine, 0)
-        ed.requestFocus()
+        val maxCol = ed.text.getColumnCount(targetLine).coerceAtLeast(0)
+        val targetCol = column0Based.coerceIn(0, maxCol)
+        ed.setSelection(targetLine, targetCol)
+        ed.ensurePositionVisible(targetLine, targetCol)
+        if (requestFocus) {
+            ed.requestFocus()
+        }
     }
 }
 
@@ -208,6 +302,22 @@ fun LustyxCodeEditor(
                 scheme.setColor(EditorColorScheme.CURRENT_LINE, 0xFF1E1725.toInt())
                 scheme.setColor(EditorColorScheme.SELECTION_INSERT, 0xFFFF4D8D.toInt())
                 scheme.setColor(EditorColorScheme.SELECTION_HANDLE, 0xFFFF4D8D.toInt())
+                scheme.setColor(EditorColorScheme.PROBLEM_ERROR, 0xFFFF5C8A.toInt())
+                scheme.setColor(EditorColorScheme.PROBLEM_WARNING, 0xFFF2B880.toInt())
+                scheme.setColor(EditorColorScheme.PROBLEM_TYPO, 0xFFD7A1F9.toInt())
+                scheme.setColor(EditorColorScheme.DIAGNOSTIC_TOOLTIP_BACKGROUND, 0xFF19151D.toInt())
+                scheme.setColor(EditorColorScheme.DIAGNOSTIC_TOOLTIP_BRIEF_MSG, 0xFFEAE1EE.toInt())
+                scheme.setColor(EditorColorScheme.DIAGNOSTIC_TOOLTIP_DETAILED_MSG, 0xFF9080A0.toInt())
+                scheme.setColor(EditorColorScheme.DIAGNOSTIC_TOOLTIP_ACTION, 0xFFFF4D8D.toInt())
+
+                registerDiagnosticProvider(
+                    DiagnosticProvider { container ->
+                        val regions = controller.diagnosticRegions
+                        if (regions.isNotEmpty()) {
+                            container.addDiagnostics(regions)
+                        }
+                    },
+                )
 
                 val monoTypeface = ResourcesCompat.getFont(ctx, R.font.jetbrains_mono_regular) ?: Typeface.MONOSPACE
                 val density = ctx.resources.displayMetrics.density

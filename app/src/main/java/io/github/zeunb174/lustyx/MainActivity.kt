@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,6 +57,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,12 +73,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.zeunb174.lustyx.editor.LustyxCodeEditor
 import io.github.zeunb174.lustyx.editor.LustyxEditorController
+import io.github.zeunb174.lustyx.runtime.DiagnosticItem
+import io.github.zeunb174.lustyx.runtime.DiagnosticSeverity
 import io.github.zeunb174.lustyx.runtime.LustyxRuntime
 import io.github.zeunb174.lustyx.runtime.OutputEntry
 import io.github.zeunb174.lustyx.runtime.OutputKind
 import io.github.zeunb174.lustyx.runtime.RunResult
 import io.github.zeunb174.lustyx.runtime.RuntimeInfo
 import io.github.zeunb174.lustyx.ui.ConsoleScreen
+import io.github.zeunb174.lustyx.ui.DiagnosticsBar
 import io.github.zeunb174.lustyx.ui.QuickInputBar
 import io.github.zeunb174.lustyx.ui.WorkspaceDrawer
 import io.github.zeunb174.lustyx.ui.theme.JetBrainsMonoFamily
@@ -98,6 +103,7 @@ import io.github.zeunb174.lustyx.ui.theme.VelvetWarn
 import io.github.zeunb174.lustyx.workspace.ExampleSpec
 import io.github.zeunb174.lustyx.workspace.WorkspaceManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.CountDownLatch
@@ -172,6 +178,11 @@ private fun LustyxIdeScreen() {
     var lastResult by remember { mutableStateOf<RunResult?>(null) }
     val outputs = remember { mutableStateListOf<OutputEntry>() }
 
+    var diagnostics by remember { mutableStateOf<List<DiagnosticItem>>(emptyList()) }
+    var showDiagnosticsPanel by remember { mutableStateOf(false) }
+    var hasCheckedCurrent by remember { mutableStateOf(false) }
+    var contentVersion by remember { mutableIntStateOf(0) }
+
     var pendingSwallow by remember { mutableStateOf<PendingSwallow?>(null) }
 
     // Explicit save / navigation confirmation dialogs
@@ -195,8 +206,40 @@ private fun LustyxIdeScreen() {
 
     fun showMessage(text: String) {
         scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(text)
         }
+    }
+
+    fun buildWorkspaceSnapshot(codeSnapshot: String, targetFile: String = activeFile): Map<String, String> {
+        return if (sessionKind == SessionKind.EXAMPLE) {
+            LinkedHashMap(exampleBuffers).apply {
+                this[targetFile] = codeSnapshot
+            }
+        } else {
+            LinkedHashMap(WorkspaceManager.readAllFiles(context)).apply {
+                this[targetFile] = codeSnapshot
+            }
+        }
+    }
+
+    fun applyDiagnosticsResult(items: List<DiagnosticItem>) {
+        diagnostics = items
+        hasCheckedCurrent = true
+        if (items.isEmpty()) {
+            showDiagnosticsPanel = false
+        }
+        editorController.setDiagnostics(items) {
+            isModified = true
+            contentVersion++
+        }
+    }
+
+    fun clearDiagnosticsState() {
+        diagnostics = emptyList()
+        hasCheckedCurrent = false
+        showDiagnosticsPanel = false
+        editorController.clearDiagnostics()
     }
 
     fun refreshFiles() {
@@ -273,8 +316,10 @@ private fun LustyxIdeScreen() {
             activeExampleTitle = null
             exampleBuffers = emptyMap()
             activeFile = targetName
+            clearDiagnosticsState()
             editorController.setText(content)
             isModified = false
+            contentVersion++
             activeTab = IdeTab.CODE
         }
     }
@@ -287,8 +332,10 @@ private fun LustyxIdeScreen() {
             activeExampleTitle = null
             exampleBuffers = emptyMap()
             activeFile = draftName
+            clearDiagnosticsState()
             editorController.setText(WorkspaceManager.NEW_FILE_TEMPLATE)
             isModified = false
+            contentVersion++
             activeTab = IdeTab.CODE
             scope.launch { drawerState.close() }
         }
@@ -303,8 +350,10 @@ private fun LustyxIdeScreen() {
             activeExampleTitle = example.title
             exampleBuffers = buffers
             activeFile = entry
+            clearDiagnosticsState()
             editorController.setText(buffers[entry].orEmpty())
             isModified = false
+            contentVersion++
             lastResult = null
             outputs.clear()
             activeTab = IdeTab.CODE
@@ -317,7 +366,9 @@ private fun LustyxIdeScreen() {
         if (tabName == activeFile || sessionKind != SessionKind.EXAMPLE) return
         val synced = syncCurrentExampleBuffer()
         activeFile = tabName
+        clearDiagnosticsState()
         editorController.setText(synced[tabName].orEmpty())
+        contentVersion++
         activeTab = IdeTab.CODE
     }
 
@@ -349,6 +400,27 @@ private fun LustyxIdeScreen() {
             runtimeInfo = LustyxRuntime.getRuntimeInfo(context)
         } catch (t: Throwable) {
             runtimeError = t.message ?: t::class.java.simpleName
+        }
+    }
+
+    LaunchedEffect(contentVersion, activeFile, sessionKind, runtimeInfo, isRunning) {
+        if (runtimeInfo == null || isRunning) return@LaunchedEffect
+        delay(350)
+        val fileSnapshot = activeFile
+        val codeSnapshot = editorController.getText()
+        val wsSnapshot = buildWorkspaceSnapshot(codeSnapshot, fileSnapshot)
+        try {
+            val res = LustyxRuntime.checkCode(
+                context = context,
+                source = codeSnapshot,
+                filename = fileSnapshot,
+                workspaceFiles = wsSnapshot,
+            )
+            if (activeFile == fileSnapshot && editorController.getText() == codeSnapshot) {
+                applyDiagnosticsResult(res.diagnostics)
+            }
+        } catch (_: Throwable) {
+            // Silent on background live check; explicit check button surfaces errors
         }
     }
 
@@ -671,6 +743,7 @@ private fun LustyxIdeScreen() {
                         if (deleted) {
                             refreshFiles()
                             if (sessionKind == SessionKind.SAVED && target == activeFile) {
+                                clearDiagnosticsState()
                                 val next = WorkspaceManager.findInitialSavedFile(context)
                                 if (next != null) {
                                     activeFile = next
@@ -682,6 +755,7 @@ private fun LustyxIdeScreen() {
                                     editorController.setText(WorkspaceManager.NEW_FILE_TEMPLATE)
                                     isModified = false
                                 }
+                                contentVersion++
                                 activeTab = IdeTab.CODE
                             }
                             showMessage("$target 삭제됨")
@@ -746,7 +820,9 @@ private fun LustyxIdeScreen() {
             snackbarHost = {
                 SnackbarHost(
                     hostState = snackbarHostState,
-                    modifier = Modifier.navigationBarsPadding(),
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .imePadding(),
                 )
             },
         ) { innerPadding ->
@@ -823,24 +899,58 @@ private fun LustyxIdeScreen() {
                             )
                         }
 
+                        val checkErrorCount = diagnostics.count { it.severity == DiagnosticSeverity.ERROR }
+                        val checkWarningCount = diagnostics.size - checkErrorCount
+                        val checkTint = when {
+                            checkErrorCount > 0 -> VelvetError
+                            checkWarningCount > 0 -> VelvetWarn
+                            hasCheckedCurrent -> VelvetSuccess
+                            else -> VelvetText
+                        }
                         IconButton(
                             enabled = !isRunning && !isChecking,
                             onClick = {
+                                val fileSnapshot = activeFile
                                 val codeSnapshot = editorController.getText()
+                                val wsSnapshot = buildWorkspaceSnapshot(codeSnapshot, fileSnapshot)
                                 isChecking = true
                                 scope.launch {
                                     try {
                                         val res = LustyxRuntime.checkCode(
                                             context = context,
                                             source = codeSnapshot,
-                                            filename = activeFile,
+                                            filename = fileSnapshot,
+                                            workspaceFiles = wsSnapshot,
                                         )
-                                        if (res.ok) {
+                                        if (activeFile == fileSnapshot && editorController.getText() == codeSnapshot) {
+                                            applyDiagnosticsResult(res.diagnostics)
+                                        }
+                                        if (res.diagnostics.isEmpty()) {
+                                            showDiagnosticsPanel = false
                                             showMessage("문법 검사 통과 ✓")
                                         } else {
-                                            val lineInfo = res.errorLine?.let { " [line $it]" } ?: ""
-                                            showMessage("${res.errorType ?: "Error"}$lineInfo: ${res.errorMessage ?: ""}")
-                                            res.errorLine?.let { jumpToEditorLine(it) }
+                                            if (activeTab != IdeTab.CODE) {
+                                                activeTab = IdeTab.CODE
+                                                editorController.setVisible(true)
+                                            }
+                                            showDiagnosticsPanel = true
+                                            val first = res.diagnostics.firstOrNull {
+                                                it.severity == DiagnosticSeverity.ERROR
+                                            } ?: res.diagnostics.first()
+                                            editorController.jumpToLine(
+                                                line1Based = first.line,
+                                                column0Based = first.column,
+                                                requestFocus = false,
+                                            )
+                                            val summary = when {
+                                                res.errorCount > 0 && res.warningCount > 0 ->
+                                                    "오류 ${res.errorCount} · 경고 ${res.warningCount}"
+                                                res.errorCount > 0 ->
+                                                    "오류 ${res.errorCount}건"
+                                                else ->
+                                                    "경고 ${res.warningCount}건"
+                                            }
+                                            showMessage(summary)
                                         }
                                     } catch (t: Throwable) {
                                         showMessage("검사 오류: ${t.message ?: t::class.java.simpleName}")
@@ -851,12 +961,33 @@ private fun LustyxIdeScreen() {
                             },
                             modifier = Modifier.size(36.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircleOutline,
-                                contentDescription = "문법 검사",
-                                tint = VelvetText,
-                                modifier = Modifier.size(19.dp),
-                            )
+                            if (isChecking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = VelvetAccent,
+                                )
+                            } else {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircleOutline,
+                                        contentDescription = "문법 검사",
+                                        tint = checkTint,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                    if (diagnostics.isNotEmpty()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (checkErrorCount > 0) VelvetError else VelvetWarn,
+                                                ),
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         Spacer(modifier = Modifier.width(4.dp))
@@ -1086,13 +1217,34 @@ private fun LustyxIdeScreen() {
                             controller = editorController,
                             initialText = initialText,
                             visible = activeTab == IdeTab.CODE,
-                            onContentModified = { isModified = true },
+                            onContentModified = {
+                                isModified = true
+                                contentVersion++
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f),
                         )
 
                         if (activeTab == IdeTab.CODE) {
+                            DiagnosticsBar(
+                                diagnostics = diagnostics,
+                                expanded = showDiagnosticsPanel,
+                                onToggleExpand = { showDiagnosticsPanel = !showDiagnosticsPanel },
+                                onJumpToDiagnostic = { item ->
+                                    editorController.jumpToLine(
+                                        line1Based = item.line,
+                                        column0Based = item.column,
+                                        requestFocus = false,
+                                    )
+                                },
+                                onApplyQuickFix = { qf ->
+                                    if (editorController.applyQuickFix(qf)) {
+                                        isModified = true
+                                        contentVersion++
+                                    }
+                                },
+                            )
                             QuickInputBar(
                                 onInsert = { text, cursorOffset ->
                                     editorController.insertSnippet(text, cursorOffset)

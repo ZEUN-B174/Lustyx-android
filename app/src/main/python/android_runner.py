@@ -19,6 +19,8 @@ from lustyx.errors import (
 )
 from lustyx.i18n import msg, normalize_lang, use_lang
 
+import android_analyzer
+
 
 def _emit_to(callback: Any, kind: str, text: str) -> None:
     if callback is None:
@@ -139,26 +141,61 @@ def _error_result(err: LustError, *, elapsed_ms: Optional[float] = None) -> dict
     return result
 
 
-def check_code(source: str, filename: str = "main.lx", lang: str = "ko") -> str:
+def check_code(
+    source: str,
+    filename: str = "main.lx",
+    lang: str = "ko",
+    workspace_files_json: Optional[str] = None,
+) -> str:
     effective_lang = normalize_lang(lang, strict=False)
     with use_lang(effective_lang):
         try:
-            lustyx.check_syntax(source)
-            return json.dumps({"ok": True}, ensure_ascii=False)
-        except LustError as err:
-            payload = _error_result(err)
-            if payload.get("file") is None and not getattr(err, "_is_blindfolded", False):
-                payload["file"] = filename
+            workspace_files: Optional[dict[str, str]] = None
+            if workspace_files_json:
+                try:
+                    parsed_ws = json.loads(workspace_files_json)
+                    if isinstance(parsed_ws, dict) and all(
+                        isinstance(k, str) and isinstance(v, str) for k, v in parsed_ws.items()
+                    ):
+                        workspace_files = parsed_ws
+                except (ValueError, TypeError):
+                    workspace_files = None
+            payload = android_analyzer.analyze_source(
+                source,
+                filename=filename,
+                lang=effective_lang,
+                workspace_files=workspace_files,
+            )
             return json.dumps(payload, ensure_ascii=False)
         except Exception as exc:
+            err_msg = str(exc)
+            err_type = exc.__class__.__name__
             return json.dumps(
                 {
                     "ok": False,
-                    "errorType": exc.__class__.__name__,
-                    "line": None,
+                    "exitCode": 1,
+                    "errorCount": 1,
+                    "warningCount": 0,
+                    "errorType": err_type,
+                    "line": 1,
                     "file": filename,
-                    "message": str(exc),
-                    "fullError": f"{exc.__class__.__name__}: {exc}",
+                    "message": err_msg,
+                    "fullError": f"{err_type}: {err_msg}",
+                    "diagnostics": [
+                        {
+                            "severity": "error",
+                            "code": "internal-error",
+                            "errorType": err_type,
+                            "line": 1,
+                            "column": 0,
+                            "endLine": 1,
+                            "endColumn": 0,
+                            "startOffset": 0,
+                            "endOffset": 1 if source else 0,
+                            "message": err_msg,
+                            "quickFix": None,
+                        }
+                    ],
                 },
                 ensure_ascii=False,
             )

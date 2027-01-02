@@ -28,12 +28,42 @@ data class RuntimeInfo(
     val platform: String,
 )
 
+enum class DiagnosticSeverity {
+    ERROR,
+    WARNING,
+}
+
+data class DiagnosticQuickFix(
+    val title: String,
+    val replaceStart: Int,
+    val replaceEnd: Int,
+    val replaceText: String,
+)
+
+data class DiagnosticItem(
+    val severity: DiagnosticSeverity,
+    val code: String,
+    val errorType: String,
+    val line: Int,
+    val column: Int,
+    val endLine: Int,
+    val endColumn: Int,
+    val startOffset: Int,
+    val endOffset: Int,
+    val message: String,
+    val quickFix: DiagnosticQuickFix? = null,
+)
+
 data class CheckResult(
     val ok: Boolean,
     val errorType: String? = null,
     val errorLine: Int? = null,
     val errorMessage: String? = null,
-)
+    val diagnostics: List<DiagnosticItem> = emptyList(),
+) {
+    val errorCount: Int get() = diagnostics.count { it.severity == DiagnosticSeverity.ERROR }
+    val warningCount: Int get() = diagnostics.count { it.severity == DiagnosticSeverity.WARNING }
+}
 
 data class RunResult(
     val ok: Boolean,
@@ -82,18 +112,68 @@ object LustyxRuntime {
         source: String,
         filename: String = "main.lx",
         lang: String = "ko",
+        workspaceFiles: Map<String, String>? = null,
     ): CheckResult = withContext(Dispatchers.IO) {
         ensureStarted(context)
+        val filesJson = if (!workspaceFiles.isNullOrEmpty()) {
+            JSONObject().apply {
+                for ((name, content) in workspaceFiles) {
+                    put(name, content)
+                }
+            }.toString()
+        } else {
+            ""
+        }
         val raw = Python.getInstance()
             .getModule("android_runner")
-            .callAttr("check_code", source, filename, lang)
+            .callAttr("check_code", source, filename, lang, filesJson)
             .toString()
         val json = JSONObject(raw)
+        val diagArr = json.optJSONArray("diagnostics")
+        val diagnostics = buildList {
+            if (diagArr != null) {
+                for (i in 0 until diagArr.length()) {
+                    val obj = diagArr.optJSONObject(i) ?: continue
+                    val sev = if (obj.optString("severity") == "warning") {
+                        DiagnosticSeverity.WARNING
+                    } else {
+                        DiagnosticSeverity.ERROR
+                    }
+                    val qfObj = obj.optJSONObject("quickFix")
+                    val qf = if (qfObj != null) {
+                        DiagnosticQuickFix(
+                            title = qfObj.optString("title"),
+                            replaceStart = qfObj.optInt("replaceStart"),
+                            replaceEnd = qfObj.optInt("replaceEnd"),
+                            replaceText = qfObj.optString("replaceText"),
+                        )
+                    } else {
+                        null
+                    }
+                    add(
+                        DiagnosticItem(
+                            severity = sev,
+                            code = obj.optString("code", "syntax-error"),
+                            errorType = obj.optString("errorType", "LustSyntaxError"),
+                            line = obj.optInt("line", 1),
+                            column = obj.optInt("column", 0),
+                            endLine = obj.optInt("endLine", obj.optInt("line", 1)),
+                            endColumn = obj.optInt("endColumn", obj.optInt("column", 0)),
+                            startOffset = obj.optInt("startOffset", 0),
+                            endOffset = obj.optInt("endOffset", 0),
+                            message = obj.optString("message", ""),
+                            quickFix = qf,
+                        ),
+                    )
+                }
+            }
+        }
         CheckResult(
             ok = json.optBoolean("ok", false),
             errorType = if (json.isNull("errorType")) null else json.optString("errorType"),
             errorLine = if (json.isNull("line")) null else json.optInt("line"),
             errorMessage = if (json.isNull("message")) null else json.optString("message"),
+            diagnostics = diagnostics,
         )
     }
 
